@@ -194,13 +194,23 @@ describe('geolocation', function () {
         clock.restore();
       });
 
-      function assertCleanedUp() {
+      function assertNoListenersOrTimers() {
         for (const event of ['exit', 'stream-line']) {
           assert.strictEqual(monitor().listenerCount(event), 0, `'${event}' listener left behind`);
         }
         assert.strictEqual(clock.countTimers(), 0, 'timer left behind');
+      }
+
+      function assertCleanedUp() {
+        assertNoListenersOrTimers();
         sinon.assert.calledOnce(stop);
       }
+
+      // the errors as teen_process and SettingsApp.checkBroadcast() produce them
+      const STOP_ERROR_MSG =
+        `Process didn't end after 10000ms ` +
+        `(cmd: '/opt/android-sdk/platform-tools/adb -P 5037 -s emulator-5554 logcat -s LocationTracker')`;
+      const BROADCAST_ERROR_MSG = `Cannot execute the 'refresh GPS cache' action. Check the logcat output for more details.`;
 
       // `adb logcat` prints in the threadtime format by default
       const logLine = (level: string, message: string) =>
@@ -235,7 +245,7 @@ describe('geolocation', function () {
         });
 
         it(`should reject with the stop error if logcat reports the location from ${source} but cannot be stopped`, async function () {
-          const stopError = new Error(`Process didn't end after 10000ms`);
+          const stopError = new Error(STOP_ERROR_MSG);
           stop.rejects(stopError);
           const {promise} = await startRefresh();
           emitLogcatLine(logLine('D', `The current location has been successfully retrieved from ${source}`));
@@ -262,7 +272,7 @@ describe('geolocation', function () {
       });
 
       it('should stop the logcat monitor without waiting for the timeout if the broadcast fails', async function () {
-        const broadcastError = new Error(`Cannot execute the 'refresh GPS cache' action`);
+        const broadcastError = new Error(BROADCAST_ERROR_MSG);
         broadcast.rejects(broadcastError);
         const {promise} = await startRefresh();
         await assert.rejects(promise, (err) => err === broadcastError);
@@ -271,15 +281,15 @@ describe('geolocation', function () {
 
       it('should report the broadcast failure if the logcat monitor then cannot be stopped', async function () {
         const debug = sandbox.stub(client.log, 'debug');
-        const broadcastError = new Error(`Cannot execute the 'refresh GPS cache' action`);
+        const broadcastError = new Error(BROADCAST_ERROR_MSG);
         broadcast.rejects(broadcastError);
-        stop.rejects(new Error(`Process didn't end after 10000ms`));
+        stop.rejects(new Error(STOP_ERROR_MSG));
         const {promise} = await startRefresh();
         await assert.rejects(promise, (err) => err === broadcastError);
         sinon.assert.calledWith(debug, LOG_PREFIX, sinon.match(`Process didn't end after 10000ms`));
       });
 
-      it('should not leave the timeout behind if the logcat monitor cannot be started', async function () {
+      it('should reject with the start error without broadcasting, stopping or leaving the listeners and the timer behind if the logcat monitor cannot be started', async function () {
         isRunning = false;
         const startError = Object.assign(new Error('spawn /opt/android-sdk/platform-tools/adb EACCES'), {
           code: 'EACCES',
@@ -289,10 +299,7 @@ describe('geolocation', function () {
         await assert.rejects(promise, (err) => err === startError);
         sinon.assert.notCalled(broadcast);
         sinon.assert.notCalled(stop);
-        for (const event of ['exit', 'stream-line']) {
-          assert.strictEqual(monitor().listenerCount(event), 0, `'${event}' listener left behind`);
-        }
-        assert.strictEqual(clock.countTimers(), 0, 'timer left behind');
+        assertNoListenersOrTimers();
       });
 
       it('should report the broadcast failure if logcat exits while the broadcast is still being sent', async function () {
@@ -300,7 +307,7 @@ describe('geolocation', function () {
         const onUnhandled = (reason: unknown) => unhandled.push(reason);
         process.on('unhandledRejection', onUnhandled);
         try {
-          const broadcastError = new Error(`Cannot execute the 'refresh GPS cache' action`);
+          const broadcastError = new Error(BROADCAST_ERROR_MSG);
           let failBroadcast!: (err: Error) => void;
           broadcast.returns(new Promise((_resolve, reject) => (failBroadcast = reject)));
           const {promise} = await startRefresh();
@@ -312,10 +319,7 @@ describe('geolocation', function () {
           await assert.rejects(promise, (err) => err === broadcastError);
           await new Promise((resolve) => setImmediate(resolve));
           assert.deepEqual(unhandled, []);
-          for (const event of ['exit', 'stream-line']) {
-            assert.strictEqual(monitor().listenerCount(event), 0, `'${event}' listener left behind`);
-          }
-          assert.strictEqual(clock.countTimers(), 0, 'timer left behind');
+          assertNoListenersOrTimers();
           sinon.assert.notCalled(stop);
         } finally {
           process.off('unhandledRejection', onUnhandled);
